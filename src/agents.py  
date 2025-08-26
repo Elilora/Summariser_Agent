@@ -1,0 +1,124 @@
+
+from langchain.chains import LLMChain
+from langchain.prompts import PromptTemplate
+from langchain.agents import Tool, initialize_agent
+from langchain.llms import HuggingFacePipeline
+from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
+
+
+
+#---------------------------------------
+#------- Load Hugging Face Model -------
+#---------------------------------------
+model_name = "microsoft/phi-2"   
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name, device_map="auto")
+
+pipe = pipeline("text-generation", model=model, tokenizer=tokenizer, max_new_tokens=512, temperature=0.1,  do_sample=True, pad_token_id=tokenizer.eos_token_id)
+llm = HuggingFacePipeline(pipeline=pipe)
+
+
+#---------------------------------------
+#-------Tool Function Definition--------
+#---------------------------------------
+def extract_key_points(text):
+    """Uses LLMChain to extract 5 key bullet points from a given text."""
+    extract_prompt = PromptTemplate(
+        input_variables=["text"], 
+        template="Extract the 5 most important bullet points from this text:\n\n{text}\n\nBullet points:"
+    )
+    chain = LLMChain(llm=llm, prompt=extract_prompt)
+    return chain.run(text=text)
+
+def synthesise_text(points):
+    """Creates a summary from the extracted bullet points."""
+    synthesise_prompt = PromptTemplate(
+        input_variables=["points"], 
+        template="Rewrite these points into a clear, concise summary:\n\n{points} not less than 20 words. Do not hallucinate\n\nSummary:"
+    )
+    chain = LLMChain(llm=llm, prompt=synthesise_prompt)
+    return chain.run(points=points)
+
+def restyle_text(summary, tone):
+    """Changes summary tone."""
+    tone_prompt = PromptTemplate(
+        input_variables=["summary", "tone"],
+        template="Rewrite this text in a {tone} style while keeping the meaning accurate:\n\n{summary}\n\nRewritten:"
+    )
+    chain = LLMChain(llm=llm, prompt=tone_prompt)
+    return chain.run(summary=summary, tone=tone)
+
+def check_summary(source, summary):
+    """Checks if summary is factually consistent with source."""
+    fact_check_prompt = PromptTemplate(
+        input_variables=["source", "summary"],
+        template="Verify if this summary is accurate based on the source. State TRUE, FALSE, or PARTIALLY TRUE with brief explanation:\n\nSummary: {summary}\n\nSource: {source}\n\nVerification:"
+    )
+    chain = LLMChain(llm=llm, prompt=fact_check_prompt)
+    return chain.run(source=source, summary=summary)
+
+#---------------------------------------
+#------------Tool Definition------------
+#---------------------------------------
+
+extract_tool = Tool(name="extracttool", func=extract_key_points, description="Always use this first to extract 5 bullet points from the input text")
+systhesis_tool = Tool(name="synthesiser",func=synthesise_text,description="Use this after extracting points to create a readable summary")
+restyle_tool = Tool(name="restyletool",func=restyle_text,description="Use this to change the tone of the summary (e.g., professional, friendly, casual)")
+check_summary_tool = Tool(name="factcheckertool",func=check_summary,description="Use this last to check whether the summary is factually consistent with the original text")
+
+
+#---------------------------------------
+#----Orchestrator: Agent Manager--------
+#---------------------------------------
+"""Involves tool calling"""
+agent = initialize_agent(tools=[extract_tool,systhesis_tool,restyle_tool,check_summary_tool], llm=llm, agent="zero-shot-react-description", verbose=True, max_iterations=5, early_stopping_method="generate")
+#---------------------------------------
+#---------------Pipeline----------------
+#---------------------------------------
+""" prompts agent to perform task   
+    Returns summary
+"""
+def run_pipeline(text,tone="professional"):
+    """Process text through the full pipeline."""
+
+    # Extract key points
+    print("Extracting key points...")
+    points = extract_key_points(text)
+    print(f"Extracted points: {points}")
+    
+    # Synthesize summary
+    print("Creating summary...")
+    summary = synthesise_text(points)
+    print(f"Initial summary: {summary}")
+    
+    # Restyle text
+    print(f"Restyling in {tone} tone...")
+    restyled = restyle_text(summary, tone)
+    print(f"Restyled summary: {restyled}")
+    
+    # Fact check
+    print("Fact checking...")
+    fact_check = check_summary(text, restyled)
+    print(f"Fact check result: {fact_check}")
+    
+    return {
+        "extracted_points": points,
+        "initial_summary": summary,
+        "restyled_summary": restyled,
+        "fact_check": fact_check}
+
+#---------------------------------------
+#--------------- Test Run ---------------
+#---------------------------------------
+if __name__ == "__main__":
+    text = """
+    The care home has introduced new wellness programs, including light exercise,
+    art therapy, and social events. Residents showed a 20 percent increase in participation
+    compared to last year. Families have reported improved satisfaction levels,
+    especially in emotional well-being and companionship. However, staff shortages
+    remain a challenge, with recruitment still ongoing.
+    """
+    result = run_pipeline(text, tone="friendly")
+    print("\nFinal Result:")
+    print(f"Restyled Summary: {result['restyled_summary']}")
+    print(f"Fact Check: {result['fact_check']}")
